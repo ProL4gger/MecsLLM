@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from model1 import Outcome, Parameters, SingleCoreModel, State, best_action, markdown_report, q_learning, value_iteration
+from model1 import Outcome, Parameters, SingleCoreModel, State, solve_and_report
 
 
 @dataclass(frozen=True)
@@ -52,16 +52,7 @@ class MultiCoreModel(SingleCoreModel):
 
 
 def run_report(model, tolerance, steps, seed):
-    values, policy, sweeps = value_iteration(model, tolerance)
-    learned, visits = q_learning(
-        model.states, model.step, model.parameters.discount, steps=steps, seed=seed
-    )
-    learned_values = {state: max(row.values()) for state, row in learned.items()}
-    learned_policy = {state: best_action(row) for state, row in learned.items()}
-    return markdown_report(
-        "Model 2", model, tolerance, steps, seed, sweeps,
-        values, policy, learned_values, learned_policy, visits,
-    )
+    return solve_and_report("Model 2", model, tolerance, steps, seed)
 
 
 def main():

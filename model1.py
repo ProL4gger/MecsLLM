@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 
-State = tuple[int, int]
+LocalState = int | tuple[int, int]  # occupancy s, or (s, j) during class-specific service
+State = tuple[LocalState, int]
 
 
 class Action(str, Enum):
@@ -66,13 +67,16 @@ class Outcome(NamedTuple):
 
 
 class SingleCoreModel:
+    row_heading = "s"
+    row_description = "Rows show edge occupancy (s)."
+
     def __init__(self, parameters: Parameters):
         self.parameters = parameters
         self.uniformization_rate = self._uniformization_rate()  # γ_max
         self.arrival_probability = parameters.arrival_rate / self.uniformization_rate  # P_arr = λ / γ_max
         self.states = tuple(
             (occupancy, offloads)
-            for occupancy in range(parameters.capacity + 1)
+            for occupancy in self.local_states()
             for offloads in range(parameters.max_offloads + 1)
         )
         self.transitions = {
@@ -80,6 +84,12 @@ class SingleCoreModel:
             for state in self.states
             for action in ACTIONS
         }
+
+    def local_states(self):
+        return range(self.parameters.capacity + 1)
+
+    def report_parameters(self):
+        return asdict(self.parameters)
 
     def _uniformization_rate(self) -> float:
         return self.parameters.arrival_rate + self.parameters.service_rate  # γ_max = λ + μ
@@ -95,11 +105,9 @@ class SingleCoreModel:
             operating_reward += parameters.idle_reward
         return operating_reward
 
-    def _outcomes(self, state: State, action: Action) -> tuple[Outcome, ...]:
-        occupancy, offloads = state  # (s, r)
+    def _arrival(self, occupancy: int, offloads: int, action: Action):
         parameters = self.parameters
-        operating_reward = self._operating_reward(occupancy)
-        arrival_state = state
+        arrival_state = (occupancy, offloads)
         if action == Action.EDGE:
             if occupancy == parameters.capacity:
                 arrival_reward = -parameters.overflow_cost
@@ -114,7 +122,12 @@ class SingleCoreModel:
             arrival_state = (occupancy, min(offloads + 1, parameters.max_offloads))
         else:
             arrival_reward = -parameters.drop_cost
+        return arrival_state, arrival_reward
 
+    def _outcomes(self, state: State, action: Action) -> tuple[Outcome, ...]:
+        occupancy, offloads = state  # (s, r)
+        operating_reward = self._operating_reward(occupancy)
+        arrival_state, arrival_reward = self._arrival(occupancy, offloads, action)
         return (
             Outcome(self.arrival_probability, arrival_state, operating_reward + arrival_reward),
             *self._nonarrival_outcomes(state, operating_reward),
@@ -210,12 +223,12 @@ def markdown_table(title, model, entries, format_cell):
     lines = [
         f"## {title}",
         "",
-        "| s / r | " + " | ".join(map(str, counts)) + " |",
+        f"| {model.row_heading} / r | " + " | ".join(map(str, counts)) + " |",
         "| ---: |" + " ---: |" * len(counts),
     ]
-    for occupancy in range(model.parameters.capacity + 1):
-        cells = [str(occupancy)]
-        cells.extend(format_cell(entries[occupancy, count]) for count in counts)
+    for local_state in model.local_states():
+        cells = [str(local_state)]
+        cells.extend(format_cell(entries[local_state, count]) for count in counts)
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
@@ -230,7 +243,7 @@ def markdown_report(
     summary = [
         f"# {title} results",
         "",
-        "Rows show edge occupancy (s). Columns show prior cloud offloads (r).",
+        f"{model.row_description} Columns show prior cloud offloads (r).",
         "E = Edge, C = Cloud, D = Drop.",
         "",
         "## Parameters",
@@ -238,7 +251,7 @@ def markdown_report(
         "| Parameter | Value |",
         "| --- | ---: |",
     ]
-    summary.extend(f"| `{name}` | {value} |" for name, value in asdict(model.parameters).items())
+    summary.extend(f"| `{name}` | {value} |" for name, value in model.report_parameters().items())
     summary.extend([
         f"| Uniformization rate | {model.uniformization_rate:g} |",
         "",
@@ -265,6 +278,19 @@ def markdown_report(
         markdown_table("Q-learning values", model, learned_values, format_value),
         markdown_table("Q-learning policy", model, learned_policy, format_action),
     ]) + "\n"
+
+
+def solve_and_report(title, model, tolerance, steps, seed):
+    values, policy, sweeps = value_iteration(model, tolerance)
+    learned, visits = q_learning(
+        model.states, model.step, model.parameters.discount, steps=steps, seed=seed
+    )
+    learned_values = {state: max(row.values()) for state, row in learned.items()}
+    learned_policy = {state: best_action(row) for state, row in learned.items()}
+    return markdown_report(
+        title, model, tolerance, steps, seed, sweeps,
+        values, policy, learned_values, learned_policy, visits,
+    )
 
 
 def print_table(title, model, entries, format_cell):

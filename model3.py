@@ -1,0 +1,126 @@
+"""NETW709 Model 3: a single edge processor with hyperexponential service.
+
+Example: python model3.py --n 3 --alpha 0.5 0.3 0.2 --mu 2 3 6
+"""
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+from model1 import Action, Outcome, Parameters, SingleCoreModel, State, solve_and_report
+
+
+class MultiClassModel(SingleCoreModel):
+    row_heading = "(s, j)"
+    row_description = (
+        "Row 0 represents an idle server. Busy rows show (occupancy s, active class j). "
+        "Class numbering starts at 1."
+    )
+
+    def __init__(
+        self,
+        n: int = 2,  # n, number of workload classes
+        alpha=(0.5, 0.5),  # α_j, probability that a job starts service in class j
+        mu=(2.0, 4.0),  # μ_j, class-specific service rates
+        **parameters,
+    ):
+        if type(n) is not int or n < 2:
+            raise ValueError("n must be an integer of at least 2")
+        if len(alpha) != n or len(mu) != n:
+            raise ValueError("alpha and mu must each contain n entries")
+        if any(not math.isfinite(p) or p < 0 for p in alpha):
+            raise ValueError("class probabilities must be finite and nonnegative")
+        total = math.fsum(alpha)
+        if not math.isclose(total, 1.0):
+            raise ValueError("class probabilities must sum to 1")
+        if any(not math.isfinite(rate) or rate <= 0 for rate in mu):
+            raise ValueError("class service rates must be finite and positive")
+        if "service_rate" in parameters:
+            raise ValueError("provide the class service rates in mu")
+
+        self.n = n
+        self.alpha = tuple(p / total for p in alpha)
+        self.mu = tuple(mu)
+        # The inherited uniformization rate is γ_max = λ + max_j μ_j.
+        super().__init__(Parameters(service_rate=max(self.mu), **parameters))
+
+    def local_states(self):
+        yield 0
+        for phase in range(1, self.n + 1):
+            for occupancy in range(1, self.parameters.capacity + 1):
+                yield (occupancy, phase)
+
+    def report_parameters(self):
+        fields = super().report_parameters()
+        del fields["service_rate"]
+        fields.update(n=self.n, alpha=self.alpha, mu=self.mu)
+        return fields
+
+    def _start_service(self, occupancy, offloads, probability, reward):
+        """Split an event across the possible classes of the job starting service."""
+        for phase, weight in enumerate(self.alpha, start=1):
+            if weight > 0:
+                yield Outcome(probability * weight, ((occupancy, phase), offloads), reward)
+
+    def _outcomes(self, state: State, action: Action) -> tuple[Outcome, ...]:
+        local_state, offloads = state
+        occupancy, phase = (0, None) if local_state == 0 else local_state
+        operating_reward = self._operating_reward(occupancy)
+        (new_occupancy, new_offloads), revenue = self._arrival(occupancy, offloads, action)
+        arrival_reward = operating_reward + revenue
+        branches = []
+
+        if phase is None and new_occupancy == 1:
+            branches.extend(self._start_service(1, offloads, self.arrival_probability, arrival_reward))
+        else:
+            # Queueing a job behind a busy processor preserves its current phase.
+            next_local = 0 if phase is None else (new_occupancy, phase)
+            branches.append(Outcome(self.arrival_probability, (next_local, new_offloads), arrival_reward))
+
+        service_rate = 0.0 if phase is None else self.mu[phase - 1]
+        departure = service_rate / self.uniformization_rate  # P_dep = μ_j / γ_max
+        if occupancy == 1:
+            branches.append(Outcome(departure, (0, offloads), operating_reward))
+        elif occupancy > 1:
+            branches.extend(self._start_service(occupancy - 1, offloads, departure, operating_reward))
+
+        dummy = (self.parameters.service_rate - service_rate) / self.uniformization_rate
+        if dummy > 0:
+            branches.append(Outcome(dummy, state, operating_reward))
+        return tuple(branches)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="JSON object with model parameters, including n, alpha and mu")
+    parser.add_argument("--n", type=int, help="number of classes (at least 2)")
+    parser.add_argument("--alpha", nargs="+", type=float, help="class probabilities in class order")
+    parser.add_argument("--mu", nargs="+", type=float, help="service rates in class order")
+    parser.add_argument("--tolerance", type=float, default=10e-4)
+    parser.add_argument("--steps", type=int, default=600_000, help="Q-learning training ticks")
+    parser.add_argument("--seed", type=int, default=709)
+    parser.add_argument("--markdown", type=Path, help="Markdown report path (default: model3_results.md)")
+    args = parser.parse_args()
+
+    try:
+        overrides = json.loads(args.config.read_text(encoding="utf-8")) if args.config else {}
+        if not isinstance(overrides, dict):
+            raise ValueError("config must contain a JSON object")
+        for name in ("n", "alpha", "mu"):
+            value = getattr(args, name)
+            if value is not None:
+                overrides[name] = value
+        model = MultiClassModel(**overrides)
+        report = solve_and_report("Model 3", model, args.tolerance, args.steps, args.seed)
+        output = args.markdown or Path(__file__).with_name("model3_results.md")
+        output.write_text(report, encoding="utf-8")
+        if args.markdown is None:
+            print(report, end="")
+        print(f"Results written to {output}")
+    except (OSError, TypeError, ValueError, OverflowError, RuntimeError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()
