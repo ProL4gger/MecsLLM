@@ -68,7 +68,7 @@ class Outcome(NamedTuple):
 class SingleCoreModel:
     def __init__(self, parameters: Parameters):
         self.parameters = parameters
-        self.uniformization_rate = parameters.arrival_rate + parameters.service_rate
+        self.uniformization_rate = self._uniformization_rate()
         self.arrival_probability = parameters.arrival_rate / self.uniformization_rate
         self.states = tuple(
             (occupancy, offloads)
@@ -81,8 +81,10 @@ class SingleCoreModel:
             for action in ACTIONS
         }
 
-    def _outcomes(self, state: State, action: Action) -> tuple[Outcome, Outcome]:
-        occupancy, offloads = state
+    def _uniformization_rate(self) -> float:
+        return self.parameters.arrival_rate + self.parameters.service_rate
+
+    def _operating_reward(self, occupancy: int) -> float:
         parameters = self.parameters
         holding_rate = (
             parameters.holding_linear * occupancy
@@ -91,7 +93,12 @@ class SingleCoreModel:
         operating_reward = -holding_rate / self.uniformization_rate
         if occupancy == 0:
             operating_reward += parameters.idle_reward
+        return operating_reward
 
+    def _outcomes(self, state: State, action: Action) -> tuple[Outcome, ...]:
+        occupancy, offloads = state
+        parameters = self.parameters
+        operating_reward = self._operating_reward(occupancy)
         arrival_state = state
         if action == Action.EDGE:
             if occupancy == parameters.capacity:
@@ -108,18 +115,26 @@ class SingleCoreModel:
         else:
             arrival_reward = -parameters.drop_cost
 
-        # At zero occupancy the service branch is a dummy tick.
-        service_state = (max(occupancy - 1, 0), offloads)
         return (
             Outcome(self.arrival_probability, arrival_state, operating_reward + arrival_reward),
-            Outcome(1 - self.arrival_probability, service_state, operating_reward),
+            *self._nonarrival_outcomes(state, operating_reward),
         )
+
+    def _nonarrival_outcomes(self, state: State, reward: float) -> tuple[Outcome, ...]:
+        occupancy, offloads = state
+        # With no task in service this branch is a dummy tick.
+        return (Outcome(1 - self.arrival_probability, (max(occupancy - 1, 0), offloads), reward),)
 
     def step(self, state: State, action: Action, rng: random.Random) -> tuple[State, float]:
         """Sample one tick. Action is applied if that tick is an arrival."""
-        arrival, other = self.transitions[state, action]
-        outcome = arrival if rng.random() < arrival.probability else other
-        return outcome.next_state, outcome.reward
+        *branches, last = self.transitions[state, action]
+        draw = rng.random()
+        cumulative = 0.0
+        for branch in branches:
+            cumulative += branch.probability
+            if draw < cumulative:
+                return branch.next_state, branch.reward
+        return last.next_state, last.reward
 
 
 def best_action(action_values: dict[Action, float]) -> Action:
