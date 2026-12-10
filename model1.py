@@ -1,1 +1,252 @@
-%% Model 1
+"""Single-core edge admission and cloud offloading (NETW709 Model 1).
+
+Run with Python 3.10+: python model1.py --help
+"""
+
+import argparse
+import csv
+import json
+import math
+import random
+from dataclasses import asdict, dataclass
+from enum import Enum
+from pathlib import Path
+from typing import NamedTuple
+
+
+State = tuple[int, int]
+
+
+class Action(str, Enum):
+    EDGE = "E"
+    CLOUD = "C"
+    DROP = "D"
+
+
+ACTIONS = tuple(Action)
+
+
+@dataclass(frozen=True)
+class Parameters:
+    capacity: int = 4
+    max_offloads: int = 5
+    arrival_rate: float = 2.0
+    service_rate: float = 3.0
+    edge_reward: float = 8.0
+    cloud_reward: float = 5.0
+    cloud_decay: float = 0.8
+    idle_reward: float = 0.2
+    wakeup_cost: float = 4.0
+    overflow_cost: float = 12.0
+    drop_cost: float = 3.0
+    holding_linear: float = 0.5
+    holding_quadratic: float = 0.8
+    discount: float = 0.95
+
+    def __post_init__(self):
+        if type(self.capacity) is not int or self.capacity < 1:
+            raise ValueError("capacity must be a positive integer")
+        if type(self.max_offloads) is not int or self.max_offloads < 0:
+            raise ValueError("max_offloads must be a nonnegative integer")
+        for name, value in asdict(self).items():
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and nonnegative")
+        if self.service_rate <= 0:
+            raise ValueError("service_rate must be positive")
+        if not math.isfinite(self.arrival_rate + self.service_rate):
+            raise ValueError("arrival_rate + service_rate must be finite")
+        if not 0 < self.discount < 1:
+            raise ValueError("discount must be between 0 and 1")
+
+
+class Outcome(NamedTuple):
+    probability: float
+    next_state: State
+    reward: float
+
+
+class SingleCoreModel:
+    def __init__(self, parameters: Parameters):
+        self.parameters = parameters
+        self.uniformization_rate = parameters.arrival_rate + parameters.service_rate
+        self.arrival_probability = parameters.arrival_rate / self.uniformization_rate
+        self.states = tuple(
+            (occupancy, offloads)
+            for occupancy in range(parameters.capacity + 1)
+            for offloads in range(parameters.max_offloads + 1)
+        )
+        self.transitions = {
+            (state, action): self._outcomes(state, action)
+            for state in self.states
+            for action in ACTIONS
+        }
+
+    def _outcomes(self, state: State, action: Action) -> tuple[Outcome, Outcome]:
+        occupancy, offloads = state
+        parameters = self.parameters
+        holding_rate = (
+            parameters.holding_linear * occupancy
+            + parameters.holding_quadratic * occupancy**2
+        )
+        operating_reward = -holding_rate / self.uniformization_rate
+        if occupancy == 0:
+            operating_reward += parameters.idle_reward
+
+        arrival_state = state
+        if action == Action.EDGE:
+            if occupancy == parameters.capacity:
+                arrival_reward = -parameters.overflow_cost
+            else:
+                arrival_state = (occupancy + 1, offloads)
+                arrival_reward = parameters.edge_reward
+                if occupancy == 0:
+                    arrival_reward -= parameters.wakeup_cost
+        elif action == Action.CLOUD:
+            # The offload is priced at the count before the arrival.
+            arrival_reward = parameters.cloud_reward - parameters.cloud_decay * offloads
+            arrival_state = (occupancy, min(offloads + 1, parameters.max_offloads))
+        else:
+            arrival_reward = -parameters.drop_cost
+
+        # At zero occupancy the service branch is a dummy tick.
+        service_state = (max(occupancy - 1, 0), offloads)
+        return (
+            Outcome(self.arrival_probability, arrival_state, operating_reward + arrival_reward),
+            Outcome(1 - self.arrival_probability, service_state, operating_reward),
+        )
+
+    def step(self, state: State, action: Action, rng: random.Random) -> tuple[State, float]:
+        """Sample one tick. Action is applied if that tick is an arrival."""
+        arrival, other = self.transitions[state, action]
+        outcome = arrival if rng.random() < arrival.probability else other
+        return outcome.next_state, outcome.reward
+
+
+def best_action(action_values: dict[Action, float]) -> Action:
+    """Resolve exact ties in E, C, D order."""
+    return max(ACTIONS, key=action_values.__getitem__)
+
+
+def value_iteration(model: SingleCoreModel, tolerance: float = 10e-4, max_sweeps: int = 10_000):
+    """Return the value table, greedy policy, and number of sweeps."""
+    if not math.isfinite(tolerance) or tolerance <= 0 or max_sweeps <= 0:
+        raise ValueError("tolerance and max_sweeps must be positive")
+    discount = model.parameters.discount
+    values = dict.fromkeys(model.states, 0.0)
+
+    def backup(state, action):
+        return sum(
+            branch.probability * (branch.reward + discount * values[branch.next_state])
+            for branch in model.transitions[state, action]
+        )
+
+    for sweep in range(1, max_sweeps + 1):
+        updated = {
+            state: max(backup(state, action) for action in ACTIONS)
+            for state in model.states
+        }
+        change = max(abs(updated[state] - values[state]) for state in model.states)
+        values = updated
+        if change < tolerance:
+            policy = {
+                state: best_action({action: backup(state, action) for action in ACTIONS})
+                for state in model.states
+            }
+            return values, policy, sweep
+    raise RuntimeError(f"value iteration did not converge in {max_sweeps} sweeps")
+
+
+def q_learning(
+    states: tuple[State, ...],
+    step,
+    discount: float,
+    *,
+    steps: int = 600_000,
+    restart_every: int = 50,
+    exploration: float = 0.25,
+    seed: int = 709,
+):
+    """Learn from sampled transitions and return Q values and visit counts."""
+    if steps <= 0 or restart_every <= 0 or not 0 < exploration <= 1:
+        raise ValueError("steps and restart_every must be positive and exploration in (0, 1]")
+    if not 0 < discount < 1:
+        raise ValueError("discount must be between 0 and 1")
+    rng = random.Random(seed)
+    q_values = {state: dict.fromkeys(ACTIONS, 0.0) for state in states}
+    visits = {state: dict.fromkeys(ACTIONS, 0) for state in states}
+
+    for tick in range(steps):
+        # Sample starts across the state space because the cloud count never decreases.
+        if tick % restart_every == 0:
+            state = rng.choice(states)
+        action = rng.choice(ACTIONS) if rng.random() < exploration else best_action(q_values[state])
+        next_state, reward = step(state, action, rng)
+        visits[state][action] += 1
+        learning_rate = (1 + visits[state][action] / 20) ** -0.65
+        target = reward + discount * max(q_values[next_state].values())
+        q_values[state][action] += learning_rate * (target - q_values[state][action])
+        # A training restart does not turn the preceding transition into a terminal one.
+        state = next_state
+    return q_values, visits
+
+
+def print_table(title, model, entries, format_cell):
+    print(f"\n{title}")
+    print(f"{'s / r':>7}", *(f"{r:>9}" for r in range(model.parameters.max_offloads + 1)))
+    for s in range(model.parameters.capacity + 1):
+        print(f"{s:>7}", *(
+            f"{format_cell(entries[s, r]):>9}"
+            for r in range(model.parameters.max_offloads + 1)
+        ))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, help="JSON object overriding Parameters fields")
+    parser.add_argument("--tolerance", type=float, default=10e-4)
+    parser.add_argument("--steps", type=int, default=600_000, help="Q-learning training ticks")
+    parser.add_argument("--seed", type=int, default=709)
+    parser.add_argument("--csv", type=Path, help="optional path for per-state results")
+    args = parser.parse_args()
+
+    try:
+        overrides = json.loads(args.config.read_text(encoding="utf-8")) if args.config else {}
+        model = SingleCoreModel(Parameters(**overrides))
+        values, policy, sweeps = value_iteration(model, args.tolerance)
+        q_values, visits = q_learning(
+            model.states, model.step, model.parameters.discount, steps=args.steps, seed=args.seed
+        )
+    except (OSError, TypeError, ValueError, RuntimeError) as error:
+        parser.error(str(error))
+
+    learned_policy = {state: best_action(q_values[state]) for state in model.states}
+    learned_values = {state: max(q_values[state].values()) for state in model.states}
+    matches = sum(policy[state] == learned_policy[state] for state in model.states)
+    visited = sum(count > 0 for row in visits.values() for count in row.values())
+    print(f"Model 1 parameters: {json.dumps(asdict(model.parameters))}")
+    print(f"Value iteration converged in {sweeps} sweeps (tolerance {args.tolerance:g}).")
+    print(f"Q-learning trained for {args.steps:,} ticks (seed {args.seed}).")
+    print(f"Matching actions: {matches}/{len(model.states)} states.")
+    print(f"Exploration coverage: {visited}/{len(model.states) * len(ACTIONS)} state-action pairs.")
+    print_table("Value iteration values", model, values, lambda value: f"{value:.3f}")
+    print_table("Value iteration policy (E/C/D)", model, policy, lambda action: action.value)
+    print_table("Q-learning values", model, learned_values, lambda value: f"{value:.3f}")
+    print_table("Q-learning policy (E/C/D)", model, learned_policy, lambda action: action.value)
+
+    if args.csv:
+        with args.csv.open("w", newline="", encoding="utf-8") as output:
+            writer = csv.writer(output)
+            writer.writerow([
+                "occupancy", "cloud_count", "vi_value", "vi_action", "q_value", "q_action",
+                "edge_visits", "cloud_visits", "drop_visits",
+            ])
+            for state in model.states:
+                writer.writerow([
+                    *state, values[state], policy[state].value,
+                    learned_values[state], learned_policy[state].value,
+                    *(visits[state][action] for action in ACTIONS),
+                ])
+
+
+if __name__ == "__main__":
+    main()
