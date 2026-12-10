@@ -3,16 +3,16 @@
 import argparse
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
-from model1 import Outcome, Parameters, SingleCoreModel, State, best_action, q_learning, value_iteration
+from model1 import Outcome, Parameters, SingleCoreModel, State, best_action, markdown_report, q_learning, value_iteration
 
 
 @dataclass(frozen=True)
 class MultiCoreParameters(Parameters):
-    m: int = 2
-    core_cost: float = 0.2
+    m: int = 2  # m, number of identical cores
+    core_cost: float = 0.2  # c_core, cost per busy core per tick
 
     def __post_init__(self):
         super().__post_init__()
@@ -29,41 +29,26 @@ class MultiCoreModel(SingleCoreModel):
         super().__init__(parameters)
 
     def _uniformization_rate(self) -> float:
-        return self.parameters.arrival_rate + self.parameters.m * self.parameters.service_rate
+        return self.parameters.arrival_rate + self.parameters.m * self.parameters.service_rate  # γ_max = λ + mμ
 
     def _operating_reward(self, occupancy: int) -> float:
-        busy_cores = min(occupancy, self.parameters.m)
+        busy_cores = min(occupancy, self.parameters.m)  # min(s, m)
         return super()._operating_reward(occupancy) - self.parameters.core_cost * busy_cores
 
     def _nonarrival_outcomes(self, state: State, reward: float) -> tuple[Outcome, ...]:
-        occupancy, offloads = state
-        busy_cores = min(occupancy, self.parameters.m)
+        occupancy, offloads = state  # (s, r)
+        busy_cores = min(occupancy, self.parameters.m)  # min(s, m)
         if busy_cores == 0 or busy_cores == self.parameters.m:
             # All nonarrival ticks are dummy ticks when empty, or departures when fully busy.
             return super()._nonarrival_outcomes(state, reward)
-        departure_probability = busy_cores * self.parameters.service_rate / self.uniformization_rate
-        dummy_probability = (
+        departure_probability = busy_cores * self.parameters.service_rate / self.uniformization_rate  # P_dep(s) = μ(s) / γ_max
+        dummy_probability = (  # P_dummy(s) = (m − min(s, m))μ / γ_max
             (self.parameters.m - busy_cores) * self.parameters.service_rate / self.uniformization_rate
         )
         return (
             Outcome(departure_probability, (occupancy - 1, offloads), reward),
             Outcome(dummy_probability, state, reward),
         )
-
-
-def markdown_table(title, model, entries, format_cell):
-    counts = range(model.parameters.max_offloads + 1)
-    lines = [
-        f"## {title}",
-        "",
-        "| s / r | " + " | ".join(map(str, counts)) + " |",
-        "| ---: |" + " ---: |" * len(counts),
-    ]
-    for occupancy in range(model.parameters.capacity + 1):
-        cells = [str(occupancy)]
-        cells.extend(format_cell(entries[occupancy, count]) for count in counts)
-        lines.append("| " + " | ".join(cells) + " |")
-    return "\n".join(lines)
 
 
 def run_report(model, tolerance, steps, seed):
@@ -73,48 +58,10 @@ def run_report(model, tolerance, steps, seed):
     )
     learned_values = {state: max(row.values()) for state, row in learned.items()}
     learned_policy = {state: best_action(row) for state, row in learned.items()}
-    matches = sum(policy[state] == learned_policy[state] for state in model.states)
-    visited = sum(count > 0 for row in visits.values() for count in row.values())
-    total_pairs = sum(len(row) for row in visits.values())
-
-    summary = [
-        "# Model 2 results",
-        "",
-        "Rows show edge occupancy (s). Columns show prior cloud offloads (r).",
-        "E = Edge, C = Cloud, D = Drop.",
-        "",
-        "## Parameters",
-        "",
-        "| Parameter | Value |",
-        "| --- | ---: |",
-    ]
-    summary.extend(f"| `{name}` | {value} |" for name, value in asdict(model.parameters).items())
-    summary.extend([
-        f"| Uniformization rate | {model.uniformization_rate:g} |",
-        "",
-        "## Solver summary",
-        "",
-        f"- Value iteration converged in {sweeps} sweeps (tolerance {tolerance:g}).",
-        f"- Q-learning trained for {steps:,} ticks (seed {seed}).",
-        f"- Matching actions across solvers in {matches}/{len(model.states)} states.",
-        f"- Q-learning visited {visited}/{total_pairs} state-action pairs.",
-    ])
-
-    def format_value(value):
-        return f"{value:.3f}"
-
-    def format_action(action):
-        return action.value
-
-    return "\n\n".join([
-        "\n".join(summary),
-        markdown_table("Value iteration 0 (before the first update)", model,
-                       dict.fromkeys(model.states, 0), str),
-        markdown_table(f"Value iteration values after {sweeps} sweeps", model, values, format_value),
-        markdown_table("Value iteration policy", model, policy, format_action),
-        markdown_table("Q-learning values", model, learned_values, format_value),
-        markdown_table("Q-learning policy", model, learned_policy, format_action),
-    ]) + "\n"
+    return markdown_report(
+        "Model 2", model, tolerance, steps, seed, sweeps,
+        values, policy, learned_values, learned_policy, visits,
+    )
 
 
 def main():
@@ -125,7 +72,7 @@ def main():
     parser.add_argument("--tolerance", type=float, default=10e-4)
     parser.add_argument("--steps", type=int, default=600_000, help="Q-learning training ticks")
     parser.add_argument("--seed", type=int, default=709)
-    parser.add_argument("--markdown", type=Path, help="write the Markdown report to this path")
+    parser.add_argument("--markdown", type=Path, help="Markdown report path (default: model2_results.md beside the script)")
     args = parser.parse_args()
 
     try:
@@ -138,11 +85,11 @@ def main():
             overrides["core_cost"] = args.core_cost
         model = MultiCoreModel(MultiCoreParameters(**overrides))
         report = run_report(model, args.tolerance, args.steps, args.seed)
-        if args.markdown:
-            args.markdown.write_text(report, encoding="utf-8")
-            print(f"Results written to {args.markdown}")
-        else:
+        output = args.markdown or Path(__file__).with_name("model2_results.md")
+        output.write_text(report, encoding="utf-8")
+        if args.markdown is None:
             print(report, end="")
+        print(f"Results written to {output}")
     except (OSError, TypeError, ValueError, RuntimeError) as error:
         parser.error(str(error))
 

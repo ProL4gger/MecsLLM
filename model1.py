@@ -28,20 +28,20 @@ ACTIONS = tuple(Action)
 
 @dataclass(frozen=True)
 class Parameters:
-    capacity: int = 4
-    max_offloads: int = 5
-    arrival_rate: float = 2.0
-    service_rate: float = 3.0
-    edge_reward: float = 8.0
-    cloud_reward: float = 5.0
-    cloud_decay: float = 0.8
-    idle_reward: float = 0.2
-    wakeup_cost: float = 4.0
-    overflow_cost: float = 12.0
-    drop_cost: float = 3.0
-    holding_linear: float = 0.5
-    holding_quadratic: float = 0.8
-    discount: float = 0.95
+    capacity: int = 4  # K, total edge capacity including service
+    max_offloads: int = 5  # R_max, cap on the offload counter r
+    arrival_rate: float = 2.0  # λ, task arrival rate
+    service_rate: float = 3.0  # μ, service rate per core
+    edge_reward: float = 8.0  # R_edge
+    cloud_reward: float = 5.0  # R_c,reward, base cloud revenue
+    cloud_decay: float = 0.8  # α, revenue reduction per prior offload
+    idle_reward: float = 0.2  # R_idle
+    wakeup_cost: float = 4.0  # C_wakeup
+    overflow_cost: float = 12.0  # C_overflow
+    drop_cost: float = 3.0  # C_drop
+    holding_linear: float = 0.5  # c₁
+    holding_quadratic: float = 0.8  # c₂
+    discount: float = 0.95  # β, discount factor
 
     def __post_init__(self):
         if type(self.capacity) is not int or self.capacity < 1:
@@ -68,8 +68,8 @@ class Outcome(NamedTuple):
 class SingleCoreModel:
     def __init__(self, parameters: Parameters):
         self.parameters = parameters
-        self.uniformization_rate = self._uniformization_rate()
-        self.arrival_probability = parameters.arrival_rate / self.uniformization_rate
+        self.uniformization_rate = self._uniformization_rate()  # γ_max
+        self.arrival_probability = parameters.arrival_rate / self.uniformization_rate  # P_arr = λ / γ_max
         self.states = tuple(
             (occupancy, offloads)
             for occupancy in range(parameters.capacity + 1)
@@ -82,11 +82,11 @@ class SingleCoreModel:
         }
 
     def _uniformization_rate(self) -> float:
-        return self.parameters.arrival_rate + self.parameters.service_rate
+        return self.parameters.arrival_rate + self.parameters.service_rate  # γ_max = λ + μ
 
     def _operating_reward(self, occupancy: int) -> float:
         parameters = self.parameters
-        holding_rate = (
+        holding_rate = (  # h(s) = c₁s + c₂s²
             parameters.holding_linear * occupancy
             + parameters.holding_quadratic * occupancy**2
         )
@@ -96,7 +96,7 @@ class SingleCoreModel:
         return operating_reward
 
     def _outcomes(self, state: State, action: Action) -> tuple[Outcome, ...]:
-        occupancy, offloads = state
+        occupancy, offloads = state  # (s, r)
         parameters = self.parameters
         operating_reward = self._operating_reward(occupancy)
         arrival_state = state
@@ -110,7 +110,7 @@ class SingleCoreModel:
                     arrival_reward -= parameters.wakeup_cost
         elif action == Action.CLOUD:
             # The offload is priced at the count before the arrival.
-            arrival_reward = parameters.cloud_reward - parameters.cloud_decay * offloads
+            arrival_reward = parameters.cloud_reward - parameters.cloud_decay * offloads  # R_cloud(r)
             arrival_state = (occupancy, min(offloads + 1, parameters.max_offloads))
         else:
             arrival_reward = -parameters.drop_cost
@@ -121,7 +121,7 @@ class SingleCoreModel:
         )
 
     def _nonarrival_outcomes(self, state: State, reward: float) -> tuple[Outcome, ...]:
-        occupancy, offloads = state
+        occupancy, offloads = state  # (s, r)
         # With no task in service this branch is a dummy tick.
         return (Outcome(1 - self.arrival_probability, (max(occupancy - 1, 0), offloads), reward),)
 
@@ -147,7 +147,7 @@ def value_iteration(model: SingleCoreModel, tolerance: float = 10e-4, max_sweeps
     if not math.isfinite(tolerance) or tolerance <= 0 or max_sweeps <= 0:
         raise ValueError("tolerance and max_sweeps must be positive")
     discount = model.parameters.discount
-    values = dict.fromkeys(model.states, 0.0)
+    values = dict.fromkeys(model.states, 0.0)  # V₀(s, r)
 
     def backup(state, action):
         return sum(
@@ -160,9 +160,9 @@ def value_iteration(model: SingleCoreModel, tolerance: float = 10e-4, max_sweeps
             state: max(backup(state, action) for action in ACTIONS)
             for state in model.states
         }
-        change = max(abs(updated[state] - values[state]) for state in model.states)
+        change = max(abs(updated[state] - values[state]) for state in model.states)  # Δ = max |Vₖ₊₁ − Vₖ|
         values = updated
-        if change < tolerance:
+        if change < tolerance:  # Δ < ε_VI
             policy = {
                 state: best_action({action: backup(state, action) for action in ACTIONS})
                 for state in model.states
@@ -174,11 +174,11 @@ def value_iteration(model: SingleCoreModel, tolerance: float = 10e-4, max_sweeps
 def q_learning(
     states: tuple[State, ...],
     step,
-    discount: float,
+    discount: float,  # β, discount factor
     *,
     steps: int = 600_000,
     restart_every: int = 50,
-    exploration: float = 0.25,
+    exploration: float = 0.25,  # ε, random-action probability
     seed: int = 709,
 ):
     """Learn from sampled transitions and return Q values and visit counts."""
@@ -187,7 +187,7 @@ def q_learning(
     if not 0 < discount < 1:
         raise ValueError("discount must be between 0 and 1")
     rng = random.Random(seed)
-    q_values = {state: dict.fromkeys(ACTIONS, 0.0) for state in states}
+    q_values = {state: dict.fromkeys(ACTIONS, 0.0) for state in states}  # Q₀((s, r), a)
     visits = {state: dict.fromkeys(ACTIONS, 0) for state in states}
 
     for tick in range(steps):
@@ -197,12 +197,74 @@ def q_learning(
         action = rng.choice(ACTIONS) if rng.random() < exploration else best_action(q_values[state])
         next_state, reward = step(state, action, rng)
         visits[state][action] += 1
-        learning_rate = (1 + visits[state][action] / 20) ** -0.65
-        target = reward + discount * max(q_values[next_state].values())
+        learning_rate = (1 + visits[state][action] / 20) ** -0.65  # η
+        target = reward + discount * max(q_values[next_state].values())  # TD target = reward + β max Q(x′, a′)
         q_values[state][action] += learning_rate * (target - q_values[state][action])
         # A training restart does not turn the preceding transition into a terminal one.
         state = next_state
     return q_values, visits
+
+
+def markdown_table(title, model, entries, format_cell):
+    counts = range(model.parameters.max_offloads + 1)
+    lines = [
+        f"## {title}",
+        "",
+        "| s / r | " + " | ".join(map(str, counts)) + " |",
+        "| ---: |" + " ---: |" * len(counts),
+    ]
+    for occupancy in range(model.parameters.capacity + 1):
+        cells = [str(occupancy)]
+        cells.extend(format_cell(entries[occupancy, count]) for count in counts)
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def markdown_report(
+    title, model, tolerance, steps, seed, sweeps, values, policy, learned_values, learned_policy, visits
+):
+    matches = sum(policy[state] == learned_policy[state] for state in model.states)
+    visited = sum(count > 0 for row in visits.values() for count in row.values())
+    total_pairs = sum(len(row) for row in visits.values())
+
+    summary = [
+        f"# {title} results",
+        "",
+        "Rows show edge occupancy (s). Columns show prior cloud offloads (r).",
+        "E = Edge, C = Cloud, D = Drop.",
+        "",
+        "## Parameters",
+        "",
+        "| Parameter | Value |",
+        "| --- | ---: |",
+    ]
+    summary.extend(f"| `{name}` | {value} |" for name, value in asdict(model.parameters).items())
+    summary.extend([
+        f"| Uniformization rate | {model.uniformization_rate:g} |",
+        "",
+        "## Solver summary",
+        "",
+        f"- Value iteration converged in {sweeps} sweeps (tolerance {tolerance:g}).",
+        f"- Q-learning trained for {steps:,} ticks (seed {seed}).",
+        f"- Matching actions across solvers in {matches}/{len(model.states)} states.",
+        f"- Q-learning visited {visited}/{total_pairs} state-action pairs.",
+    ])
+
+    def format_value(value):
+        return f"{value:.3f}"
+
+    def format_action(action):
+        return action.value
+
+    return "\n\n".join([
+        "\n".join(summary),
+        markdown_table("Value iteration 0 (before the first update)", model,
+                       dict.fromkeys(model.states, 0), str),
+        markdown_table(f"Value iteration values after {sweeps} sweeps", model, values, format_value),
+        markdown_table("Value iteration policy", model, policy, format_action),
+        markdown_table("Q-learning values", model, learned_values, format_value),
+        markdown_table("Q-learning policy", model, learned_policy, format_action),
+    ]) + "\n"
 
 
 def print_table(title, model, entries, format_cell):
@@ -222,6 +284,8 @@ def main():
     parser.add_argument("--steps", type=int, default=600_000, help="Q-learning training ticks")
     parser.add_argument("--seed", type=int, default=709)
     parser.add_argument("--csv", type=Path, help="optional path for per-state results")
+    parser.add_argument("--markdown", type=Path, default=Path(__file__).with_name("model1_results.md"),
+                        help="Markdown report path (default: model1_results.md beside the script)")
     args = parser.parse_args()
 
     try:
@@ -247,6 +311,16 @@ def main():
     print_table("Value iteration policy (E/C/D)", model, policy, lambda action: action.value)
     print_table("Q-learning values", model, learned_values, lambda value: f"{value:.3f}")
     print_table("Q-learning policy (E/C/D)", model, learned_policy, lambda action: action.value)
+
+    report = markdown_report(
+        "Model 1", model, args.tolerance, args.steps, args.seed, sweeps,
+        values, policy, learned_values, learned_policy, visits,
+    )
+    try:
+        args.markdown.write_text(report, encoding="utf-8")
+    except OSError as error:
+        parser.error(str(error))
+    print(f"Results written to {args.markdown}")
 
     if args.csv:
         with args.csv.open("w", newline="", encoding="utf-8") as output:

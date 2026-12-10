@@ -1,6 +1,7 @@
 # Model 1 results
 
-Default provisional parameters. Rows show edge occupancy (s) and columns show cloud offload count (r).
+Rows show edge occupancy (s). Columns show prior cloud offloads (r).
+E = Edge, C = Cloud, D = Drop.
 
 ## Parameters
 
@@ -20,19 +21,16 @@ Default provisional parameters. Rows show edge occupancy (s) and columns show cl
 | `holding_linear` | 0.5 |
 | `holding_quadratic` | 0.8 |
 | `discount` | 0.95 |
+| Uniformization rate | 5 |
 
 ## Solver summary
 
 - Value iteration converged in 148 sweeps (tolerance 0.001).
 - Q-learning trained for 600,000 ticks (seed 709).
-- Matching actions: 28/30 states.
-- Exploration coverage: 90/90 state-action pairs.
+- Matching actions across solvers in 28/30 states.
+- Q-learning visited 90/90 state-action pairs.
 
-E = Edge, C = Cloud, D = Drop.
-
-## Value iteration 0 (initial values)
-
-Every state starts at zero before the first Bellman update.
+## Value iteration 0 (before the first update)
 
 | s / r | 0 | 1 | 2 | 3 | 4 | 5 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -52,7 +50,7 @@ Every state starts at zero before the first Bellman update.
 | 3 | 35.603 | 34.446 | 33.413 | 32.581 | 32.075 | 31.770 |
 | 4 | 30.273 | 28.789 | 27.464 | 26.367 | 25.571 | 25.077 |
 
-## Value iteration policy (E/C/D)
+## Value iteration policy
 
 | s / r | 0 | 1 | 2 | 3 | 4 | 5 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -72,7 +70,7 @@ Every state starts at zero before the first Bellman update.
 | 3 | 35.788 | 34.610 | 33.701 | 33.169 | 32.262 | 31.499 |
 | 4 | 30.697 | 29.203 | 28.104 | 26.631 | 25.630 | 24.797 |
 
-## Q-learning policy (E/C/D)
+## Q-learning policy
 
 | s / r | 0 | 1 | 2 | 3 | 4 | 5 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
