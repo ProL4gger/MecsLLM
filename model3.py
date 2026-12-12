@@ -1,6 +1,9 @@
 """NETW709 Model 3: a single edge processor with hyperexponential service.
 
+Supply n, alpha and mu together for a custom class configuration.
 Example: python model3.py --n 3 --alpha 0.5 0.3 0.2 --mu 2 3 6
+With no configuration or class options, press Enter at each prompt to run the
+two-class demonstration.
 """
 
 import argparse
@@ -9,6 +12,11 @@ import math
 from pathlib import Path
 
 from model1 import Action, Outcome, Parameters, SingleCoreModel, State, solve_and_report
+
+
+DEFAULT_N = 2
+DEFAULT_ALPHA = (0.5, 0.5)
+DEFAULT_MU = (2.0, 4.0)
 
 
 class MultiClassModel(SingleCoreModel):
@@ -20,13 +28,19 @@ class MultiClassModel(SingleCoreModel):
 
     def __init__(
         self,
-        n: int = 2,  # n, number of workload classes
-        alpha=(0.5, 0.5),  # α_j, probability that a job starts service in class j
-        mu=(2.0, 4.0),  # μ_j, class-specific service rates
+        n: int | None = None,  # n, number of workload classes
+        alpha: list[float] | tuple[float, ...] | None = None,  # α_j, class probabilities
+        mu: list[float] | tuple[float, ...] | None = None,  # μ_j, class service rates
         **parameters,
     ):
+        if n is None and alpha is None and mu is None:
+            n, alpha, mu = DEFAULT_N, DEFAULT_ALPHA, DEFAULT_MU
+        elif n is None or alpha is None or mu is None:
+            raise ValueError("supply n, alpha and mu together for a custom class configuration")
         if type(n) is not int or n < 2:
             raise ValueError("n must be an integer of at least 2")
+        if not isinstance(alpha, (list, tuple)) or not isinstance(mu, (list, tuple)):
+            raise ValueError("alpha and mu must be vectors")
         if len(alpha) != n or len(mu) != n:
             raise ValueError("alpha and mu must each contain n entries")
         if any(not math.isfinite(p) or p < 0 for p in alpha):
@@ -91,6 +105,31 @@ class MultiClassModel(SingleCoreModel):
         return tuple(branches)
 
 
+def prompt_class_parameters():
+    def read(prompt):
+        try:
+            return input(prompt).strip()
+        except EOFError:
+            return ""
+
+    n = int(read(f"Number of classes [{DEFAULT_N}] ") or DEFAULT_N)
+    if n < 2:
+        raise ValueError("n must be an integer of at least 2")
+
+    def read_vector(label, default):
+        hint = ", ".join(map(str, default)) if n == DEFAULT_N else f"{n} required"
+        raw = read(f"{label} [{hint}] ")
+        if not raw and n == DEFAULT_N:
+            return default
+        return [float(value) for value in raw.replace(",", " ").split()]
+
+    return {
+        "n": n,
+        "alpha": read_vector("Class probabilities alpha", DEFAULT_ALPHA),
+        "mu": read_vector("Class service rates mu", DEFAULT_MU),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="JSON object with model parameters, including n, alpha and mu")
@@ -111,6 +150,8 @@ def main():
             value = getattr(args, name)
             if value is not None:
                 overrides[name] = value
+        if args.config is None and not overrides:
+            overrides = prompt_class_parameters()
         model = MultiClassModel(**overrides)
         report = solve_and_report("Model 3", model, args.tolerance, args.steps, args.seed)
         output = args.markdown or Path(__file__).with_name("model3_results.md")
