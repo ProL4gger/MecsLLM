@@ -139,6 +139,8 @@ def main():
     parser.add_argument("--tolerance", type=float, default=10e-4)
     parser.add_argument("--steps", type=int, default=600_000, help="Q-learning training ticks")
     parser.add_argument("--seed", type=int, default=709)
+    parser.add_argument("--seeds", type=int, nargs="+", help="train independent seeds in parallel with Joblib")
+    parser.add_argument("--jobs", type=int, default=-1, help="Joblib workers for --seeds (-1 uses all available CPUs)")
     parser.add_argument("--markdown", type=Path, help="Markdown report path (default: model3_results.md)")
     args = parser.parse_args()
 
@@ -153,8 +155,26 @@ def main():
         if args.config is None and not overrides:
             overrides = prompt_class_parameters()
         model = MultiClassModel(**overrides)
-        report = solve_and_report("Model 3", model, args.tolerance, args.steps, args.seed)
         output = args.markdown or Path(__file__).with_name("model3_results.md")
+        if args.seeds:
+            if len(set(args.seeds)) != len(args.seeds):
+                raise ValueError("--seeds must contain distinct seed values")
+            try:
+                from joblib import Parallel, delayed
+            except ImportError as error:
+                raise RuntimeError("install Joblib with python -m pip install joblib to use --seeds") from error
+
+            reports = Parallel(n_jobs=args.jobs)(
+                delayed(solve_and_report)("Model 3", model, args.tolerance, args.steps, seed)
+                for seed in args.seeds
+            )
+            for seed, report in zip(args.seeds, reports):
+                seed_output = output.with_name(f"{output.stem}_seed_{seed}{output.suffix}")
+                seed_output.write_text(report, encoding="utf-8")
+                print(f"Results written to {seed_output}")
+            return
+
+        report = solve_and_report("Model 3", model, args.tolerance, args.steps, args.seed)
         output.write_text(report, encoding="utf-8")
         if args.markdown is None:
             print(report, end="")
