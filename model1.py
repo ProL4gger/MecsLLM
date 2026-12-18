@@ -29,20 +29,20 @@ ACTIONS = tuple(Action)
 
 @dataclass(frozen=True)
 class Parameters:
-    capacity: int = 4  # K, total edge capacity including service
+    capacity: int = 6  # K, total edge capacity including service
     max_offloads: int = 5  # R_max, cap on the offload counter r
     arrival_rate: float = 2.0  # λ, task arrival rate
     service_rate: float = 3.0  # μ, service rate per core
-    edge_reward: float = 8.0  # R_edge
-    cloud_reward: float = 5.0  # R_c,reward, base cloud revenue
-    cloud_decay: float = 0.8  # α, revenue reduction per prior offload
-    idle_reward: float = 0.2  # R_idle
-    wakeup_cost: float = 4.0  # C_wakeup
+    edge_reward: float = 5.0  # R_edge
+    cloud_reward: float = 6.0  # R_c,reward, base cloud revenue
+    cloud_decay: float = 2.5  # α, revenue reduction per prior offload
+    idle_reward: float = 0.5  # R_idle
+    wakeup_cost: float = 2.0  # C_wakeup
     overflow_cost: float = 12.0  # C_overflow
     drop_cost: float = 3.0  # C_drop
-    holding_linear: float = 0.5  # c₁
-    holding_quadratic: float = 0.8  # c₂
-    discount: float = 0.95  # β, discount factor
+    holding_linear: float = 0.8  # c₁
+    holding_quadratic: float = 0.2  # c₂
+    discount: float = 0.9  # β, discount factor
 
     def __post_init__(self):
         if type(self.capacity) is not int or self.capacity < 1:
@@ -155,7 +155,7 @@ def best_action(action_values: dict[Action, float]) -> Action:
     return max(ACTIONS, key=action_values.__getitem__)
 
 
-def value_iteration(model: SingleCoreModel, tolerance: float = 10e-4, max_sweeps: int = 10_000):
+def value_iteration(model: SingleCoreModel, tolerance: float = 10e-40, max_sweeps: int = 10_000):
     """Return the value table, greedy policy, and number of sweeps."""
     if not math.isfinite(tolerance) or tolerance <= 0 or max_sweeps <= 0:
         raise ValueError("tolerance and max_sweeps must be positive")
@@ -189,7 +189,7 @@ def q_learning(
     step,
     discount: float,  # β, discount factor
     *,
-    steps: int = 600_000,
+    steps: int = 3_000_000,
     restart_every: int = 50,
     exploration: float = 0.25,  # ε, random-action probability
     seed: int = 709,
@@ -307,7 +307,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="JSON object overriding Parameters fields")
     parser.add_argument("--tolerance", type=float, default=10e-4)
-    parser.add_argument("--steps", type=int, default=600_000, help="Q-learning training ticks")
+    parser.add_argument("--steps", type=int, default=3_000_000, help="Q-learning training ticks")
     parser.add_argument("--seed", type=int, default=709)
     parser.add_argument("--csv", type=Path, help="optional path for per-state results")
     parser.add_argument("--markdown", type=Path, default=Path(__file__).with_name("model1_results.md"),
