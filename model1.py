@@ -306,7 +306,7 @@ def print_table(title, model, entries, format_cell):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="JSON object overriding Parameters fields")
-    parser.add_argument("--tolerance", type=float, default=10e-40)
+    parser.add_argument("--tolerance", type=float, default=10e-4)
     parser.add_argument("--steps", type=int, default=8_000_000, help="Q-learning training ticks")
     parser.add_argument("--seed", type=int, default=709)
     parser.add_argument("--csv", type=Path, help="optional path for per-state results")

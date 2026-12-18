@@ -11,6 +11,7 @@ import json
 import math
 from pathlib import Path
 
+
 from model1 import Action, Outcome, Parameters, SingleCoreModel, State, solve_and_report
 
 
@@ -136,7 +137,7 @@ def main():
     parser.add_argument("--n", type=int, help="number of classes (at least 2)")
     parser.add_argument("--alpha", nargs="+", type=float, help="class probabilities in class order")
     parser.add_argument("--mu", nargs="+", type=float, help="service rates in class order")
-    parser.add_argument("--tolerance", type=float, default=10e-40)
+    parser.add_argument("--tolerance", type=float, default=10e-4)
     parser.add_argument("--steps", type=int, default=60_000_000, help="Q-learning training ticks")
     parser.add_argument("--seed", type=int, default=709)
     parser.add_argument("--seeds", type=int, nargs="+", help="train independent seeds in parallel with Joblib")
