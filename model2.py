@@ -60,7 +60,7 @@ def main():
     parser.add_argument("--config", type=Path, help="JSON object overriding parameter defaults")
     parser.add_argument("--m", type=int, help="number of cores")
     parser.add_argument("--core-cost", type=float, help="cost per busy core per tick")
-    parser.add_argument("--tolerance", type=float, default=10e-4)
+    parser.add_argument("--tolerance", type=float, default=10e-40)
     parser.add_argument("--steps", type=int, default=6_000_000, help="Q-learning training ticks")
     parser.add_argument("--seed", type=int, default=709)
     parser.add_argument("--markdown", type=Path, help="Markdown report path (default: model2_results.md beside the script)")
